@@ -21,7 +21,7 @@ from telegram.ext import (
 
 # ===== НАСТРОЙКИ =====
 # ВСТАВЬ СЮДА СВОЙ ТОКЕН (старый отозви в BotFather)
-BOT_TOKEN = "9106749626:AAEPYFwdSZ5itAaHK1KY6gYqMLaedhS9Yao" 
+BOT_TOKEN = "9106749626:AAEPpkiUFIIWXsZ8tKRFSf5tR9MWRpaVhYw" 
 MAIN_ADMIN_ID = 6827569074
 REVIEW_CHANNEL_ID = -1004477314620
 REVIEW_CHANNEL_LINK = "https://t.me/jshsdjhe"
