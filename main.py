@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Vape Shop Telegram Bot v11.1 (настройка логов из бота, фикс JobQueue)
+Vape Shop Telegram Bot v11.2 (ручной бэкап, настройка логов, фикс JobQueue)
 """
-import shutil
+
 import os
 import json
 import sqlite3
@@ -11,6 +11,7 @@ import logging
 import uuid
 import time
 import asyncio
+import shutil
 from datetime import datetime, timezone, time as dt_time
 import pytz
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
@@ -20,7 +21,7 @@ from telegram.ext import (
 )
 
 # ===== НАСТРОЙКИ =====
-# ВСТАВЬ СЮДА СВОЙ ТОКЕН (старый отозви в BotFather)
+# Токен (при смене в BotFather - обновляй здесь и на хостинге)
 BOT_TOKEN = "9106749626:AAEPpkiUFIIWXsZ8tKRFSf5tR9MWRpaVhYw" 
 MAIN_ADMIN_ID = 6827569074
 REVIEW_CHANNEL_ID = -1004477314620
@@ -737,6 +738,7 @@ def admin_kb():
         [InlineKeyboardButton("📞 Поддержка", callback_data="admin_support"), InlineKeyboardButton("👥 Клиенты", callback_data="admin_users")],
         [InlineKeyboardButton("📣 Рассылка", callback_data="admin_broadcast"), InlineKeyboardButton("🔐 Админы", callback_data="admin_admins")],
         [InlineKeyboardButton("🔔 Подписки", callback_data="admin_channels"), InlineKeyboardButton("⚙️ Настройки логов", callback_data="admin_logs")],
+        [InlineKeyboardButton("🗄 Сделать бэкап сейчас", callback_data="admin_backup_now")], 
         [InlineKeyboardButton("📖 Гайд для админа", callback_data="admin_guide")],
         [InlineKeyboardButton("⬅️ В меню", callback_data="menu")],
     ])
@@ -1377,6 +1379,15 @@ async def _handle_callback_inner(update, context, query, answer):
     if data == "admin":
         await edit_or_replace(query, context, chat_id, admin_panel_text(), admin_kb())
         return
+    if data == "admin_backup_now":
+        await answer("Создаю бэкап, подождите...")
+        success = await make_backup(context, chat_id=chat_id, topic_id=None)
+        if success:
+            await context.bot.send_message(chat_id, "✅ Бэкап базы данных успешно создан и отправлен выше.")
+            await send_log(context, "logs", f"🗄 <b>Ручной бэкап</b> сделан админом {at_name(username, user_id)}")
+        else:
+            await context.bot.send_message(chat_id, "❌ Ошибка при создании бэкапа. Проверьте логи.")
+        return
     if data == "admin_guide":
         guide_text = (
             "📖 <b>ГАЙД ДЛЯ ПРОДАВЦА (АДМИНА)</b>\n\n"
@@ -1651,19 +1662,11 @@ async def show_user_profile(context, chat_id, message_id, target_uid):
         await context.bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=user_profile_kb(target_uid))
 
 # ===== Фоновые задачи =====
-
-
-async def backup_job(context):
-    log_group_id = get_setting("log_group_id")
-    if not log_group_id or not log_group_id.startswith("-"):
-        return
-    
-    # Создаем временный файл для безопасной отправки, 
-    # чтобы не заблокировать базу, пока она отправляется
+async def make_backup(context, chat_id, topic_id=None):
+    """Универсальная функция создания и отправки бэкапа"""
     temp_backup_path = f"{DB_PATH}.backup"
-    
     try:
-        # 1. Делаем чекпоинт, чтобы перенести все новые данные из bot.db-wal в bot.db
+        # 1. Схлопываем WAL, чтобы все данные были в основном файле
         conn = get_db()
         conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         conn.close()
@@ -1672,28 +1675,38 @@ async def backup_job(context):
         shutil.copy2(DB_PATH, temp_backup_path)
         
         # 3. Отправляем
+        filename = f"bot_backup_{datetime.now().strftime('%Y%m%d_%H%M%S')}.db"
         with open(temp_backup_path, 'rb') as f:
-            topic_id_str = get_setting("topic_backups")
-            tid = int(topic_id_str) if topic_id_str and topic_id_str.isdigit() else None
             await context.bot.send_document(
-                chat_id=int(log_group_id),
-                message_thread_id=tid,
+                chat_id=chat_id,
+                message_thread_id=topic_id,
                 document=f,
-                filename="bot.db",
-                caption="🗄 <b>Автобэкап базы данных</b>\nБаза сохранена и готова к восстановлению.",
+                filename=filename,
+                caption="🗄 <b>Бэкап базы данных</b>\nБаза сохранена и готова к восстановлению.",
                 parse_mode="HTML"
             )
-        await send_log(context, "logs", "✅ Автобэкап успешно сохранён в топик «Бэкапы».")
-    
+        return True
     except Exception as e:
-        logger.error(f"Ошибка автобэкапа: {e}")
-        await send_log(context, "errors", f"❌ <b>Ошибка автобэкапа:</b>\n<code>{e}</code>")
-        
+        logger.error(f"Ошибка бэкапа: {e}")
+        return False
     finally:
-        # 4. Удаляем временный файл, чтобы не засорять диск
         if os.path.exists(temp_backup_path):
             os.remove(temp_backup_path)
-            
+
+async def backup_job(context):
+    """Автоматический бэкап по таймеру"""
+    log_group_id = get_setting("log_group_id")
+    if not log_group_id or not log_group_id.startswith("-"):
+        return
+    topic_id_str = get_setting("topic_backups")
+    tid = int(topic_id_str) if topic_id_str and topic_id_str.isdigit() else None
+    
+    success = await make_backup(context, int(log_group_id), tid)
+    if success:
+        await send_log(context, "logs", "✅ Автобэкап успешно сохранён в топик «Бэкапы».")
+    else:
+        await send_log(context, "errors", f"❌ <b>Ошибка автобэкапа.</b>")
+
 async def daily_stats_job(context):
     log_group_id = get_setting("log_group_id")
     if not log_group_id or not log_group_id.startswith("-"):
@@ -1758,7 +1771,7 @@ def main():
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
     app.add_error_handler(error_handler)
     
-    # Таймеры (теперь работают без ошибок)
+    # Таймеры
     job_queue.run_repeating(backup_job, interval=43200, first=10) # Бэкап каждые 12 часов
     job_queue.run_daily(daily_stats_job, time=dt_time(hour=21, minute=0, tzinfo=pytz.timezone('Europe/Moscow'))) # Статистика в 21:00 МСК
     
