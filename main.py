@@ -3,7 +3,7 @@
 """
 Vape Shop Telegram Bot v11.1 (настройка логов из бота, фикс JobQueue)
 """
-
+import shutil
 import os
 import json
 import sqlite3
@@ -1651,12 +1651,28 @@ async def show_user_profile(context, chat_id, message_id, target_uid):
         await context.bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=user_profile_kb(target_uid))
 
 # ===== Фоновые задачи =====
+
+
 async def backup_job(context):
     log_group_id = get_setting("log_group_id")
     if not log_group_id or not log_group_id.startswith("-"):
         return
+    
+    # Создаем временный файл для безопасной отправки, 
+    # чтобы не заблокировать базу, пока она отправляется
+    temp_backup_path = f"{DB_PATH}.backup"
+    
     try:
-        with open(DB_PATH, 'rb') as f:
+        # 1. Делаем чекпоинт, чтобы перенести все новые данные из bot.db-wal в bot.db
+        conn = get_db()
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        conn.close()
+        
+        # 2. Копируем базу во временный файл
+        shutil.copy2(DB_PATH, temp_backup_path)
+        
+        # 3. Отправляем
+        with open(temp_backup_path, 'rb') as f:
             topic_id_str = get_setting("topic_backups")
             tid = int(topic_id_str) if topic_id_str and topic_id_str.isdigit() else None
             await context.bot.send_document(
@@ -1668,10 +1684,16 @@ async def backup_job(context):
                 parse_mode="HTML"
             )
         await send_log(context, "logs", "✅ Автобэкап успешно сохранён в топик «Бэкапы».")
+    
     except Exception as e:
         logger.error(f"Ошибка автобэкапа: {e}")
         await send_log(context, "errors", f"❌ <b>Ошибка автобэкапа:</b>\n<code>{e}</code>")
-
+        
+    finally:
+        # 4. Удаляем временный файл, чтобы не засорять диск
+        if os.path.exists(temp_backup_path):
+            os.remove(temp_backup_path)
+            
 async def daily_stats_job(context):
     log_group_id = get_setting("log_group_id")
     if not log_group_id or not log_group_id.startswith("-"):
